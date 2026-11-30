@@ -1,0 +1,45 @@
+/* Estilos base del portal. Se sirven desde el propio sitio porque la
+   política de contenido (CSP) no permite hojas de estilo externas. */
+:root {
+  --fondo: #f5f6f8;
+  --texto: #1f2d3d;
+  --primario: #1f4e5a;
+  --gris: #6b7280;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: system-ui, "Segoe UI", Roboto, Arial, sans-serif;
+  background: var(--fondo);
+  color: var(--texto);
+  line-height: 1.5;
+}
+
+.barra {
+  background: var(--primario);
+  color: #fff;
+  padding: 0.8rem 1.5rem;
+}
+
+.marca { font-weight: 700; }
+
+.contenido {
+  max-width: 960px;
+  margin: 2rem auto;
+  padding: 0 1.5rem;
+}
+
+.nota {
+  background: #fff;
+  border-left: 4px solid var(--primario);
+  padding: 0.8rem 1rem;
+}
+
+.pie {
+  text-align: center;
+  color: var(--gris);
+  font-size: 0.85rem;
+  padding: 2rem 0;
+}
