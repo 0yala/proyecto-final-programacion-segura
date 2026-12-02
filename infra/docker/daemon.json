@@ -1,0 +1,10 @@
+{
+  "no-new-privileges": true,
+  "icc": false,
+  "live-restore": false,
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "10m",
+    "max-file": "3"
+  }
+}

@@ -1,0 +1,215 @@
+# Servicios de la Plataforma de Auditoría STRIDE.
+# Cada servicio corresponde a un proceso o almacén del DFD de nivel 1:
+#   nginx + portal  -> 3.1 Portal web
+#   api             -> 3.2 a 3.5 y 3.8 (autenticación, casos, recepción, Bandit, reportes)
+#   worker          -> 3.6 Worker de auditoría
+#   sandbox         -> 3.7 Ejecución aislada (imagen que usa el worker)
+#   postgres        -> 3.9, 3.10 y 3.13
+#   redis           -> 3.12 Cola de trabajos
+#   volumen archivos -> 3.11 Archivos privados
+#
+# Redes:
+#   frontal         nginx y portal (única red con salida)
+#   aplicacion      portal y api (interna)
+#   datos           api, worker, postgres y redis (interna)
+#   control-docker  worker y proxy de Docker (interna)
+
+name: auditoria-stride
+
+x-base: &base
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-app: &app
+  <<: *base
+  read_only: true
+  cap_drop:
+    - ALL
+  tmpfs:
+    - /tmp:size=64m
+
+services:
+
+  nginx:
+    <<: *app
+    image: nginxinc/nginx-unprivileged:1.28-alpine
+    ports:
+      - "443:8443"
+    volumes:
+      - ./infra/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./infra/nginx/seguridad.conf:/etc/nginx/snippets/seguridad.conf:ro
+      - ${CERTS_DIR:-/opt/auditoria/certs}:/etc/nginx/certs:ro
+    depends_on:
+      portal:
+        condition: service_healthy
+    networks:
+      - frontal
+
+  portal:
+    <<: *app
+    build: ./frontend
+    environment:
+      PORTAL_SECRET_KEY: ${PORTAL_SECRET_KEY:?Falta PORTAL_SECRET_KEY en .env}
+      API_URL: http://api:8000
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/salud', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - frontal
+      - aplicacion
+
+  api:
+    <<: *app
+    build: ./backend
+    environment:
+      API_SECRET_KEY: ${API_SECRET_KEY:?Falta API_SECRET_KEY en .env}
+      JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET en .env}
+      DATABASE_URL: postgresql+psycopg://rol_api:${DB_API_PASSWORD:?Falta DB_API_PASSWORD en .env}@postgres:5432/${POSTGRES_DB:-auditoria}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Falta REDIS_PASSWORD en .env}@redis:6379/0
+      UPLOAD_DIR: /datos/archivos
+    volumes:
+      - archivos:/datos/archivos
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/salud', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - aplicacion
+      - datos
+
+  worker:
+    <<: *app
+    build: ./motor
+    environment:
+      DATABASE_URL: postgresql+psycopg://rol_worker:${DB_WORKER_PASSWORD:?Falta DB_WORKER_PASSWORD en .env}@postgres:5432/${POSTGRES_DB:-auditoria}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      DOCKER_HOST: tcp://proxy-docker:2375
+      UPLOAD_DIR: /datos/archivos
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-auditoria-sandbox:1.0}
+      SANDBOX_TIMEOUT_SEG: ${SANDBOX_TIMEOUT_SEG:-10}
+      SANDBOX_MEMORIA: ${SANDBOX_MEMORIA:-128m}
+      SANDBOX_CPUS: ${SANDBOX_CPUS:-0.5}
+    volumes:
+      - archivos:/datos/archivos:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, redis; redis.Redis.from_url(os.environ['REDIS_URL']).ping()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      proxy-docker:
+        condition: service_started
+    networks:
+      - datos
+      - control-docker
+
+  postgres:
+    <<: *base
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-auditoria}
+      POSTGRES_USER: ${POSTGRES_USER:-admin_bd}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Falta POSTGRES_PASSWORD en .env}
+      DB_API_PASSWORD: ${DB_API_PASSWORD}
+      DB_WORKER_PASSWORD: ${DB_WORKER_PASSWORD:?Falta DB_WORKER_PASSWORD en .env}
+    volumes:
+      - pgdatos:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - datos
+
+  redis:
+    <<: *base
+    image: redis:7-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes"]
+    volumes:
+      - redisdatos:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - datos
+
+  # Intermediario entre el worker y el socket de Docker. Solo deja pasar
+  # las llamadas para crear, iniciar, detener y borrar contenedores.
+  proxy-docker:
+    <<: *base
+    image: tecnativa/docker-socket-proxy:latest
+    read_only: true
+    tmpfs:
+      - /run
+      - /tmp
+    environment:
+      CONTAINERS: 1
+      POST: 1
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+      ALLOW_RESTARTS: 1
+      EVENTS: 0
+      IMAGES: 0
+      NETWORKS: 0
+      VOLUMES: 0
+      EXEC: 0
+      BUILD: 0
+      INFO: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - control-docker
+
+  # Imagen base del sandbox (proceso 3.7). No se levanta como servicio:
+  # el worker crea un contenedor temporal con ella por cada intento.
+  # Se construye con: docker compose --profile herramientas build sandbox
+  sandbox:
+    build: ./infra/sandbox
+    image: ${SANDBOX_IMAGE:-auditoria-sandbox:1.0}
+    profiles:
+      - herramientas
+    network_mode: none
+
+networks:
+  frontal: {}
+  aplicacion:
+    internal: true
+  datos:
+    internal: true
+  control-docker:
+    internal: true
+
+volumes:
+  pgdatos: {}
+  redisdatos: {}
+  archivos: {}
