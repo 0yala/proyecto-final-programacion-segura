@@ -1,3 +1,27 @@
+# ---------------------------------------------------------------
+# Plataforma de Auditoría STRIDE
+# ---------------------------------------------------------------
+# Secretos y configuración local: nunca se suben.
+.env
+*.key
+*.pem
+*.crt
+
+# Máquina virtual de Vagrant
+.vagrant/
+evidencias/
+*.log
+
+# Editores y sistema operativo
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ---------------------------------------------------------------
+# Plantilla estándar de GitHub para Python
+# ---------------------------------------------------------------
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
