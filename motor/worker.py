@@ -1,9 +1,7 @@
-"""Worker de auditoría (proceso 3.6 del DFD).
+"""Worker de auditoría (proceso 1.8 del DFD).
 
-Escucha la cola "auditorias" de Redis. Por ahora solo se conecta y espera
-trabajos. La lógica de cada intento (ejecutar en el sandbox, comparar la
-salida, marcar «Auditoría Fallida» y registrar el resultado) se agrega en
-el módulo auditoria.py.
+Escucha la cola "auditorias" de Redis. Por cada intento, RQ llama a
+auditoria.auditar_intento, que analiza el script y lo ejecuta en el sandbox.
 """
 import logging
 import os
@@ -11,6 +9,8 @@ import sys
 
 from redis import Redis
 from rq import Queue, Worker
+
+import auditoria  # noqa: F401 - registra la tarea que encola la API
 
 NOMBRE_COLA = "auditorias"
 
@@ -30,7 +30,7 @@ def main() -> int:
     log.info("Conectado a Redis, escuchando la cola '%s'", NOMBRE_COLA)
 
     cola = Queue(NOMBRE_COLA, connection=conexion)
-    Worker([cola], connection=conexion).work()
+    Worker([cola], connection=conexion).work(with_scheduler=False)
     return 0
 
 
