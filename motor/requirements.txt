@@ -1,5 +1,7 @@
 rq==3.0.1
 redis==8.2.0
 docker==7.2.0
+requests==2.34.2
 SQLAlchemy==2.1.9
 psycopg[binary]==3.3.9
+bandit==1.9.4
